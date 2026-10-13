@@ -1,84 +1,108 @@
 package com.benbenlaw.roomopolis.screen;
 
-import com.benbenlaw.Roomopolis;
 import com.benbenlaw.roomopolis.compoment.RoomsDataComponents;
 import com.benbenlaw.roomopolis.loader.TemplateData;
 import com.benbenlaw.roomopolis.loader.TemplateDefinition;
 import com.benbenlaw.roomopolis.mixin.GuiGraphicsExtractorAccessor;
+import com.benbenlaw.roomopolis.event.client.ClientGlobalTemplates;
+import com.benbenlaw.roomopolis.loader.CustomTemplate;
+import com.benbenlaw.roomopolis.event.client.ClientCustomTemplates;
+import com.benbenlaw.roomopolis.loader.GlobalTemplate;
+import com.benbenlaw.roomopolis.network.packet.DeleteGlobalTemplatePacket;
+import com.benbenlaw.roomopolis.network.packet.ShareTemplatePacket;
 import com.benbenlaw.roomopolis.network.packet.SyncPlacerStack;
 import com.benbenlaw.roomopolis.renderer.GuiRenderer;
 import com.benbenlaw.roomopolis.renderer.GuiStructureRenderState;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.state.gui.GuiRenderState;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.Blocks;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class TemplateScreen extends Screen {
 
-    private static final Identifier TEXTURE = Roomopolis.identifier("textures/gui/template_gui.png");
+    private static final int PANEL_WIDTH = 290;
+    private static final int PANEL_HEIGHT = 176;
+    private static final int MARGIN = 10;
+    private static final int PREVIEW_SIZE = 96;
+    private static final int BUTTON_HEIGHT = 20;
 
     private final Identifier templateId;
-    private final int imageWidth = 230;
-    private final int imageHeight = 166;
+    private final Screen parent;
+    private final PaletteVariant variant;
 
     private GuiRenderer renderer;
-    private final Screen parent;
     private TemplateDefinition definition;
+    private int panelX, panelY;
+
+    private final List<PlacerUi.FlatButton> buttons = new ArrayList<>();
+    private PlacerUi.FlatButton shareButton;
 
     public TemplateScreen(Identifier templateId, Screen parent) {
+        this(templateId, parent, null);
+    }
+
+    public TemplateScreen(Identifier templateId, Screen parent, PaletteVariant variant) {
         super(Component.literal("Template Config"));
         this.templateId = templateId;
         this.parent = parent;
+        this.variant = variant;
     }
 
     @Override
     protected void init() {
 
+        if (renderer != null) renderer.close();
         renderer = new GuiRenderer(Minecraft.getInstance().renderBuffers().bufferSource());
-
-        int x = (width - imageWidth) / 2;
-        int y = (height - imageHeight) / 2;
 
         definition = TemplateData.getTemplateDefinition(templateId);
 
-        addRenderableWidget(Button.builder(Component.literal("<"),
-                        b -> Minecraft.getInstance().setScreen(parent))
-                .bounds(x + 6, y + 140, 20, 20).build());
+        panelX = (width - PANEL_WIDTH) / 2;
+        panelY = (height - PANEL_HEIGHT) / 2;
 
-        addRenderableWidget(Button.builder(Component.translatable("tooltip.rooms.blocklist"),
-                        b -> Minecraft.getInstance().setScreen(new BlockListScreen(templateId, this)))
-                .bounds(x + 28, y + 140, 60, 20).build());
+        buttons.clear();
 
-        if (definition.restrictions().showInPlacer()) {
-            addRenderableWidget(Button.builder(Component.literal("Palette"),
-                            b -> Minecraft.getInstance()
-                                    .setScreen(new PaletteScreen(templateId, this)))
-                    .bounds(x + 90, y + 140, 60, 20)
-                    .build());
+        int buttonY = panelY + PANEL_HEIGHT - MARGIN - BUTTON_HEIGHT;
+        int x = panelX + MARGIN;
+
+        buttons.add(new PlacerUi.FlatButton(Component.literal("<"), PlacerUi.Style.GREY, this::goBack)
+                .bounds(x, buttonY, 24, BUTTON_HEIGHT));
+        x += 24 + 4;
+
+        buttons.add(new PlacerUi.FlatButton(Component.translatable("tooltip.rooms.blocklist"), PlacerUi.Style.BLUE,
+                () -> Minecraft.getInstance().setScreen(new BlockListScreen(templateId, this)))
+                .bounds(x, buttonY, 62, BUTTON_HEIGHT));
+        x += 62 + 4;
+
+        if (definition != null && definition.restrictions().showInPlacer() && !CustomTemplate.isCustomId(templateId)) {
+            buttons.add(new PlacerUi.FlatButton(Component.translatable("tooltip.rooms.palette"), PlacerUi.Style.BLUE,
+                    () -> Minecraft.getInstance().setScreen(new PaletteScreen(templateId, this)))
+                    .bounds(x, buttonY, 56, BUTTON_HEIGHT));
+            x += 56 + 4;
         }
 
-        addRenderableWidget(Button.builder(Component.translatable("tooltip.rooms.apply"),
-                        b -> applyTemplate())
-                .bounds(x + 164, y + 140, 60, 20).build());
+        if (shareSource() != null) {
+            shareButton = new PlacerUi.FlatButton(Component.translatable("tooltip.rooms.share"), PlacerUi.Style.BLUE, this::toggleShare)
+                    .bounds(x, buttonY, 50, BUTTON_HEIGHT);
+            buttons.add(shareButton);
+        }
+
+        buttons.add(new PlacerUi.FlatButton(Component.translatable("tooltip.rooms.apply"), PlacerUi.Style.GREEN, this::applyTemplate)
+                .bounds(panelX + PANEL_WIDTH - MARGIN - 56, buttonY, 56, BUTTON_HEIGHT));
     }
 
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-
         super.extractBackground(graphics, mouseX, mouseY, delta);
-
-        int x = (width - imageWidth) / 2;
-        int y = (height - imageHeight) / 2;
-
-        graphics.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, x, y, 0, 0, imageWidth, imageHeight, imageWidth, imageHeight);
+        PlacerUi.panel(graphics, panelX, panelY, PANEL_WIDTH, PANEL_HEIGHT);
     }
 
     @Override
@@ -86,155 +110,147 @@ public class TemplateScreen extends Screen {
 
         super.extractRenderState(graphics, mouseX, mouseY, delta);
 
-        int x = (width - imageWidth) / 2;
-        int y = (height - imageHeight) / 2;
-
         if (definition == null) return;
 
-        graphics.text(Minecraft.getInstance().font,
-                Component.translatable(definition.translatableName())
-                        .withStyle(ChatFormatting.DARK_GRAY),
-                x + 8, y + 6,
-                0xFFFFFFFF, false);
+        Font font = Minecraft.getInstance().font;
 
-        graphics.text(Minecraft.getInstance().font,
-                Component.translatable("tooltip.rooms.template.settings")
-                        .withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.UNDERLINE),
-                x + 94, y + 18,
-                0xFFFFFFFF, false);
+        graphics.text(font, variant != null ? variant.name() : Component.translatable(definition.translatableName()), panelX + MARGIN, panelY + 8, 0xFFFFFFFF, true);
 
-        int index = 12;
-
-        if (!definition.blockTarget().matches(Blocks.AIR.defaultBlockState())) {
-
-            graphics.text(Minecraft.getInstance().font,
-                    Component.translatable("tooltip.rooms.template.block")
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 94, y + 18 + index,
-                    0xFFFFFFFF, false);
-
-            index += 8;
-
-            graphics.text(Minecraft.getInstance().font,
-                    Component.literal("- ").append(definition.blockTarget().getDisplayName())
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 94, y + 18 + index,
-                    0xFFFFFFFF, false);
-
-            index += 12;
-        }
-
-        if (definition.restrictions().itemRequiredAndConsumed().isPresent()) {
-            graphics.text(Minecraft.getInstance().font,
-                    Component.translatable("tooltip.rooms.template.needs_item_consumed", definition.restrictions().itemRequiredAndConsumed().get().create().getDisplayName())
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 94, y + 18 + index,
-                    0xFFFFFFFF, false);
-            index += 8;            graphics.text(Minecraft.getInstance().font,
-                    Component.translatable("tooltip.rooms.template.in_inventory_to_use")
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 94, y + 18 + index,
-                    0xFFFFFFFF, false);
-            index += 12;
-        }
-
-        if (definition.door().isValid()) {
-            graphics.text(Minecraft.getInstance().font,
-                    Component.translatable("tooltip.rooms.template.door")
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 94, y + 18 + index,
-                    0xFFFFFFFF, false);
-            index += 12;
-        }
-
-        if (definition.restrictions().blocksRequired()) {
-            graphics.text(Minecraft.getInstance().font,
-                    Component.translatable("tooltip.rooms.template.blocks_required")
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 94, y + 18 + index,
-                    0xFFFFFFFF, false);
-            index += 12;
-        }
-
-        if (definition.placement().topOnlyPlacement()) {
-            graphics.text(Minecraft.getInstance().font,
-                    Component.translatable("tooltip.rooms.template.top_only")
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 94, y + 18 + index,
-                    0xFFFFFFFF, false);
-            index += 12;
-        }
-
-        if (definition.placement().sideOnlyPlacement()) {
-            graphics.text(Minecraft.getInstance().font,
-                    Component.translatable("tooltip.rooms.template.side_only")
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 94, y + 18 + index,
-                    0xFFFFFFFF, false);
-            index += 12;
-        }
-
-        if (definition.restrictions().overrideExistingBlocks()) {
-            graphics.text(Minecraft.getInstance().font,
-                    Component.translatable("tooltip.rooms.template.override_existing")
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 94, y + 18 + index,
-                    0xFFFFFFFF, false);
-            index += 12;
-        }
-
-        if (definition.restrictions().replaceWaterLoggedBlocks()) {
-            graphics.text(Minecraft.getInstance().font,
-                    Component.translatable("tooltip.rooms.template.un_waterlog")
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 94, y + 18 + index,
-                    0xFFFFFFFF, false);
-            index += 12;
-        }
-
-        float rotationTime = (System.currentTimeMillis() % 36000) / 10.0f;
+        int previewX = panelX + MARGIN;
+        int previewY = panelY + MARGIN + 14;
+        PlacerUi.box(graphics, previewX, previewY, PREVIEW_SIZE, PREVIEW_SIZE, PlacerUi.BOX_BORDER);
 
         if (definition.restrictions().showInPlacer()) {
 
-            GuiStructureRenderState previewState =
-                    GuiStructureRenderState.simpleGuiRenderState(
-                            null,
-                            rotationTime,
-                            x + 8,
-                            y + 18,
-                            x + 90,
-                            y + 100,
-                            1.0f,
-                            definition.templateId(),
-                            templateId,
-                            definition.placement().rotation(),
-                            50.0f
-                    );
+            float rotationTime = (System.currentTimeMillis() % 36000) / 10.0f;
+
+            GuiStructureRenderState previewState = GuiStructureRenderState.simpleGuiRenderState(
+                    null, rotationTime,
+                    previewX + 2, previewY + 2, previewX + PREVIEW_SIZE - 2, previewY + PREVIEW_SIZE - 2,
+                    1.0f, definition.templateId(), variant != null ? variant.previewKey() : templateId, definition.placement().rotation(), 70.0f
+            );
 
             GuiRenderState stateObject = ((GuiGraphicsExtractorAccessor) graphics).getGuiRenderState();
             renderer.prepare(previewState, stateObject, Minecraft.getInstance().getWindow().getGuiScale());
         } else {
-            graphics.text(Minecraft.getInstance().font,
-                    Component.translatable("tooltip.rooms.placer.hidden"),
-                    x + 12, y + 22, 0xFFAAAAAA, false);
+            graphics.centeredText(font, Component.translatable("tooltip.rooms.placer.hidden"),
+                    previewX + PREVIEW_SIZE / 2, previewY + PREVIEW_SIZE / 2 - 4, PlacerUi.MUTED_COLOR);
         }
+
+        int textX = previewX + PREVIEW_SIZE + MARGIN;
+        int textWidth = panelX + PANEL_WIDTH - MARGIN - textX;
+        int y = previewY;
+
+        graphics.text(font, Component.translatable("tooltip.rooms.template.settings"), textX, y, PlacerUi.TITLE_COLOR, true);
+        y += 14;
+
+        for (TemplateRestrictionLines.Line line : TemplateRestrictionLines.build(definition, null, null, null)) {
+            graphics.text(font, PlacerUi.fit(font, line.text(), textWidth), textX, y, 0xFFDDDDDD, false);
+            y += 11;
+        }
+
+        if (shareButton != null) {
+            boolean shared = findSharedEntry() != null;
+            shareButton.label(Component.translatable(shared ? "tooltip.rooms.unshare" : "tooltip.rooms.share"));
+            shareButton.style(shared ? PlacerUi.Style.RED : PlacerUi.Style.BLUE);
+        }
+
+        PlacerUi.renderAll(buttons, graphics, mouseX, mouseY);
+    }
+
+    @Override
+    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (PlacerUi.clickAny(buttons, event.x(), event.y())) return true;
+        return super.mouseClicked(event, doubleClick);
     }
 
     private void applyTemplate() {
 
-        ItemStack stack = Minecraft.getInstance().player.getMainHandItem();
+        var player = Minecraft.getInstance().player;
+        if (player == null) return;
+
+        if (variant != null) variant.apply(templateId);
+
+        ItemStack stack = player.getMainHandItem();
         stack.set(RoomsDataComponents.TEMPLATE_ID, templateId);
 
         ClientPacketDistributor.sendToServer(new SyncPlacerStack(stack));
 
-        onClose();
+        closeAll();
+    }
+
+    private record ShareSource(String name, Identifier definition, java.util.Map<net.minecraft.world.level.block.Block, net.minecraft.world.level.block.Block> palette) {}
+
+    private ShareSource shareSource() {
+
+        if (variant != null && variant.shareable() != null) {
+            var saved = variant.shareable();
+            return new ShareSource(saved.name, saved.definitionId(), saved.blocks());
+        }
+
+        var player = Minecraft.getInstance().player;
+        if (variant == null && player != null && CustomTemplate.isCustomId(templateId)) {
+            CustomTemplate custom = ClientCustomTemplates.find(templateId);
+            if (custom != null && custom.ownerUuid().equals(player.getUUID().toString())) {
+                return new ShareSource(custom.name(), templateId, java.util.Map.of());
+            }
+        }
+
+        return null;
+    }
+
+    private GlobalTemplate findSharedEntry() {
+
+        var player = Minecraft.getInstance().player;
+        ShareSource source = shareSource();
+        if (player == null || source == null) return null;
+
+        for (GlobalTemplate global : ClientGlobalTemplates.all()) {
+            if (global.authorUuid().equals(player.getUUID().toString())
+                    && global.definition().equals(source.definition())
+                    && global.palette().equals(source.palette())) {
+                return global;
+            }
+        }
+        return null;
+    }
+
+    private void toggleShare() {
+
+        GlobalTemplate shared = findSharedEntry();
+        if (shared != null) {
+            ClientPacketDistributor.sendToServer(new DeleteGlobalTemplatePacket(shared.id()));
+            return;
+        }
+
+        ShareSource source = shareSource();
+        if (source != null) {
+            ClientPacketDistributor.sendToServer(new ShareTemplatePacket(source.name(), source.definition(), new java.util.HashMap<>(source.palette())));
+        }
+    }
+
+    private void goBack() {
+        if (renderer != null) renderer.close();
+        renderer = null;
+        Minecraft.getInstance().setScreen(parent);
+    }
+
+    private void closeAll() {
+        if (renderer != null) renderer.close();
+        renderer = null;
+        if (parent instanceof PlacerScreen placerScreen) {
+            placerScreen.onClose();
+        }
+        Minecraft.getInstance().setScreen(null);
     }
 
     @Override
     public void onClose() {
+        goBack();
+    }
 
-        if (renderer != null) renderer.close();
-
-        Minecraft.getInstance().setScreen(null);
+    @Override
+    public boolean isPauseScreen() {
+        return false;
     }
 }

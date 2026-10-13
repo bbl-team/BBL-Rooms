@@ -16,9 +16,21 @@ public class RoomopolisMessages {
         registrar.playToClient(StructureTemplatePacket.TYPE, StructureTemplatePacket.STREAM_CODEC, StructureTemplatePacket.HANDLER);
         registrar.playToClient(TemplateDefinitionPacket.TYPE, TemplateDefinitionPacket.STREAM_CODEC, TemplateDefinitionPacket.HANDLER);
         registrar.playToClient(SyncResolvedPalettePacket.TYPE, SyncResolvedPalettePacket.STREAM_CODEC, SyncResolvedPalettePacket.HANDLER);
+        registrar.playToClient(NetworkCountsPacket.TYPE, NetworkCountsPacket.STREAM_CODEC, NetworkCountsPacket.HANDLER);
+        registrar.playToClient(CustomTemplatesPacket.TYPE, CustomTemplatesPacket.STREAM_CODEC, CustomTemplatesPacket.HANDLER);
+        registrar.playToClient(GlobalTemplatesPacket.TYPE, GlobalTemplatesPacket.STREAM_CODEC, GlobalTemplatesPacket.HANDLER);
+        registrar.playToClient(PlacementResultPacket.TYPE, PlacementResultPacket.STREAM_CODEC, PlacementResultPacket.HANDLER);
 
         //Client -> Server
         registrar.playToServer(SyncPlacerStack.TYPE, SyncPlacerStack.STREAM_CODEC, SyncPlacerStack.HANDLER);
+        registrar.playToServer(RequestTemplateSyncPacket.TYPE, RequestTemplateSyncPacket.STREAM_CODEC, RequestTemplateSyncPacket.HANDLER);
+        registrar.playToServer(PlaceTemplatePacket.TYPE, PlaceTemplatePacket.STREAM_CODEC, PlaceTemplatePacket.HANDLER);
+        registrar.playToServer(RequestNetworkCountsPacket.TYPE, RequestNetworkCountsPacket.STREAM_CODEC, RequestNetworkCountsPacket.HANDLER);
+        registrar.playToServer(CreateTemplatePacket.TYPE, CreateTemplatePacket.STREAM_CODEC, CreateTemplatePacket.HANDLER);
+        registrar.playToServer(DeleteCustomTemplatePacket.TYPE, DeleteCustomTemplatePacket.STREAM_CODEC, DeleteCustomTemplatePacket.HANDLER);
+        registrar.playToServer(ShareTemplatePacket.TYPE, ShareTemplatePacket.STREAM_CODEC, ShareTemplatePacket.HANDLER);
+        registrar.playToServer(DeleteGlobalTemplatePacket.TYPE, DeleteGlobalTemplatePacket.STREAM_CODEC, DeleteGlobalTemplatePacket.HANDLER);
+        registrar.playToServer(SyncFullPalette.TYPE, SyncFullPalette.STREAM_CODEC, SyncFullPalette.HANDLER);
         registrar.playToServer(SyncPaletteSelection.TYPE, SyncPaletteSelection.STREAM_CODEC, SyncPaletteSelection.HANDLER);
     }
 }

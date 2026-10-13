@@ -2,7 +2,6 @@ package com.benbenlaw.roomopolis.network.packet;
 
 import com.benbenlaw.Roomopolis;
 import com.benbenlaw.roomopolis.item.FakeStructureTemplateManager;
-import net.minecraft.client.Minecraft;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
@@ -22,14 +21,13 @@ public record StructureTemplatePacket(Identifier templateID, CompoundTag structu
 
     public static final IPayloadHandler<StructureTemplatePacket> HANDLER = (packet, context) -> {
 
-        HolderGetter<Block> blocks = Minecraft.getInstance().level.registryAccess().lookupOrThrow(Registries.BLOCK);
+        HolderGetter<Block> blocks = context.player().registryAccess().lookupOrThrow(Registries.BLOCK);
 
         StructureTemplate template = new StructureTemplate();
         template.load(blocks, packet.structureTemplate());
 
         FakeStructureTemplateManager.INSTANCE.addTemplate(packet.templateID, template);
 
-        System.out.println("Added structure template to client manager: " + packet.templateID());
     };
 
 

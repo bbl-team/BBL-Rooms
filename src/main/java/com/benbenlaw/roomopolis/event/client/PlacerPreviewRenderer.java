@@ -7,13 +7,14 @@ import com.benbenlaw.roomopolis.item.TemplateSizeCache;
 import com.benbenlaw.roomopolis.loader.TemplateData;
 import com.benbenlaw.roomopolis.loader.TemplateDefinition;
 import com.benbenlaw.roomopolis.util.BlockStateUtil;
-import com.benbenlaw.roomopolis.util.DirectionUtil;
+import com.benbenlaw.roomopolis.util.PlacementCalc;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.QuadInstance;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.ShapeRenderer;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
@@ -29,7 +30,6 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
@@ -48,6 +48,10 @@ public class PlacerPreviewRenderer {
     private static BlockPos lastValidPos = null;
     private static Direction lastValidFace = null;
 
+    private static final int ENTITY_BLOCK_OUTLINE = 0xFF66CCFF;
+    private static final int FULL_BRIGHT = 15728880;
+    private static final int GHOST_TINT = 0x99FFFFFF;
+
     private static BlockStateModelSet blockStateModelSet;
 
     public static void onRenderLevel(RenderLevelStageEvent event) {
@@ -56,7 +60,10 @@ public class PlacerPreviewRenderer {
         Player player = mc.player;
         Level level = mc.level;
 
+        GhostBlockEntityRenderer.clear();
+
         if (player == null || level == null) return;
+        if (PlacerSelectionState.isActive()) return;
         ItemStack currentStack = player.getMainHandItem();
         if (!(currentStack.getItem() instanceof PlacerItem)) return;
         Identifier definitionId = currentStack.get(RoomsDataComponents.TEMPLATE_ID);
@@ -77,56 +84,61 @@ public class PlacerPreviewRenderer {
         Optional<StructureTemplate> optionalTemplate = FakeStructureTemplateManager.INSTANCE.get(templateId);
 
         if (optionalTemplate.isEmpty()) {
-            System.out.println("Missing structure template: " + templateId);
+            TemplateSyncRequester.requestIfMissing();
             return;
         }
 
         StructureTemplate template = optionalTemplate.get();
         HitResult hit = mc.hitResult;
 
-        if (hit instanceof BlockHitResult blockHit && blockHit.getType() == HitResult.Type.BLOCK) {
+        BlockPos previewPos;
+        Direction previewFace;
+        Direction horizontal;
+        int rotationSteps = 0;
+        BlockPos nudge = BlockPos.ZERO;
 
-            BlockPos clickedPos = blockHit.getBlockPos();
-            Direction face = blockHit.getDirection();
+        if (PlacerAnchorState.isAnchored() && definitionId.equals(PlacerAnchorState.definitionId())) {
 
-            if (canPreviewPlace(definition, player, clickedPos, face)) {
+            previewPos = PlacerAnchorState.clickedPos();
+            previewFace = PlacerAnchorState.face();
+            horizontal = PlacerAnchorState.horizontal();
+            rotationSteps = PlacerAnchorState.rotationSteps();
+            nudge = PlacerAnchorState.nudge();
 
-                lastValidPos = clickedPos;
-                lastValidFace = face;
-            }
         } else {
-            lastValidPos = null;
-            lastValidFace = null;
-        }
 
-        if (lastValidPos == null || lastValidFace == null) {
-            return;
+            if (hit instanceof BlockHitResult blockHit && blockHit.getType() == HitResult.Type.BLOCK) {
+
+                BlockPos clickedPos = blockHit.getBlockPos();
+                Direction face = blockHit.getDirection();
+
+                if (canPreviewPlace(definition, player, clickedPos, face)) {
+
+                    lastValidPos = clickedPos;
+                    lastValidFace = face;
+                }
+            } else {
+                lastValidPos = null;
+                lastValidFace = null;
+            }
+
+            if (lastValidPos == null || lastValidFace == null) {
+                return;
+            }
+
+            previewPos = lastValidPos;
+            previewFace = lastValidFace;
+            horizontal = player.getDirection();
         }
 
         Vec3i templateSize = TemplateSizeCache.getTemplateSize(templateId);
         if (templateSize == null) return;
 
-        Rotation baseRotation = DirectionUtil.getRotationFromDirection(lastValidFace);
-        BlockPos placePosition = lastValidPos;
-        if (lastValidFace == Direction.UP) {
+        PlacementCalc.Result placement = PlacementCalc.compute(definition, templateSize, previewPos, previewFace, horizontal, rotationSteps, nudge);
 
-            placePosition = lastValidPos.above(3);
-            baseRotation = DirectionUtil.getRotationFromDirection(player.getDirection().getOpposite());
-        }
-
-        Rotation finalRotation = PlacerItem.combineRotation(baseRotation, definition.placement().rotation());
-
-        Direction facing = lastValidFace.getOpposite();
-
-        StructurePlaceSettings settings = new StructurePlaceSettings()
-                .setRotation(finalRotation).setMirror(Mirror.NONE);
-
-        BlockPos centerOffset = new BlockPos(-templateSize.getX() / 2, -templateSize.getY() / 2, -templateSize.getZ() / 2);
-        BlockPos adjustedOffset =StructureTemplate.calculateRelativePosition(settings,centerOffset);
-
-        int forwardShift = Math.max(templateSize.getX() / 2, 1) + 1 + definition.placement().frontAdjustment();
-        BlockPos forwardOffset = placePosition.relative(facing, forwardShift);
-        BlockPos placementPos = forwardOffset.offset(adjustedOffset).above(definition.placement().heightAdjustment());
+        Rotation finalRotation = placement.rotation();
+        StructurePlaceSettings settings = placement.settings();
+        BlockPos placementPos = placement.origin();
 
         blockStateModelSet = mc.getModelManager().getBlockStateModelSet();
 
@@ -161,11 +173,24 @@ public class PlacerPreviewRenderer {
 
             poseStack.translate(rotatedPos.getX(),rotatedPos.getY(),rotatedPos.getZ());
 
-            BlockQuadOutput output = (x, y, z, quad, instance) ->
-                    putBakedQuad(poseStack, bufferSource, x, y, z, quad, instance, ChunkSectionLayer.CUTOUT);
+            int[] quadCount = {0};
+
+            BlockQuadOutput output = (x, y, z, quad, instance) -> {
+                quadCount[0]++;
+                putBakedQuad(poseStack, bufferSource, x, y, z, quad, instance, ChunkSectionLayer.CUTOUT);
+            };
 
             blockRenderer.tesselateBlock(output, 0.0F, 0.0F, 0.0F, (BlockAndTintGetter) level, placementPos,
                     rotatedState, blockStateModelSet.get(rotatedState),rotatedState.getSeed(placementPos));
+
+            if (quadCount[0] == 0 && !rotatedState.isAir()) {
+                if (GhostBlockEntityRenderer.canRender(rotatedState)) {
+                    GhostBlockEntityRenderer.queue(rotatedState, placementPos.offset(rotatedPos));
+                } else {
+                    VertexConsumer lines = bufferSource.getBuffer(RenderTypes.lines());
+                    ShapeRenderer.renderShape(poseStack, lines, rotatedState.getShape(level, placementPos), 0, 0, 0, ENTITY_BLOCK_OUTLINE, 2.0f);
+                }
+            }
 
             poseStack.popPose();
         }
@@ -180,12 +205,10 @@ public class PlacerPreviewRenderer {
 
         poseStack.translate(x, y, z);
 
-        VertexConsumer buffer = bufferSource.getBuffer(switch (layer) {
-                    case SOLID -> RenderTypes.solidMovingBlock();
-                    case CUTOUT -> RenderTypes.cutoutMovingBlock();
-                    case TRANSLUCENT -> RenderTypes.translucentMovingBlock();
-                }
-        );
+        VertexConsumer buffer = bufferSource.getBuffer(RenderTypes.translucentMovingBlock());
+
+        instance.setLightCoords(FULL_BRIGHT);
+        instance.multiplyColor(GHOST_TINT);
 
         buffer.putBakedQuad(poseStack.last(), quad, instance);
         poseStack.popPose();

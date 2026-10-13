@@ -5,6 +5,7 @@ import com.benbenlaw.roomopolis.compoment.RoomsDataComponents;
 import com.benbenlaw.roomopolis.item.PlacerItem;
 import com.benbenlaw.roomopolis.item.TemplateSizeCache;
 import com.benbenlaw.roomopolis.loader.TemplateData;
+import com.benbenlaw.roomopolis.supply.NetworkSupplies;
 import com.benbenlaw.roomopolis.loader.TemplateDefinition;
 import com.benbenlaw.roomopolis.loader.options.BlockTarget;
 import net.minecraft.ChatFormatting;
@@ -35,6 +36,8 @@ public class TooltipEvent {
         Player player = event.getEntity();
 
         if (!(stack.getItem() instanceof PlacerItem)) return;
+
+        NetworkSupplies.appendTooltip(stack, tooltips, Minecraft.getInstance().hasShiftDown());
 
         Identifier templateId = stack.get(RoomsDataComponents.TEMPLATE_ID);
 

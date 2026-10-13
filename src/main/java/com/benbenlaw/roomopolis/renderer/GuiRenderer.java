@@ -1,11 +1,18 @@
 package com.benbenlaw.roomopolis.renderer;
 
+import com.benbenlaw.roomopolis.event.client.GhostBlockEntityRenderer;
 import com.benbenlaw.roomopolis.item.FakeStructureTemplateManager;
 import com.benbenlaw.roomopolis.item.TemplatePaletteCache;
 import com.benbenlaw.roomopolis.item.TemplateSizeCache;
 import com.benbenlaw.roomopolis.loader.TemplateData;
 import com.benbenlaw.roomopolis.util.BlockStateUtil;
+import com.mojang.blaze3d.platform.Lighting;
 import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
+import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
+import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import net.minecraft.client.Minecraft;
@@ -26,7 +33,10 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class GuiRenderer extends PictureInPictureRenderer<GuiStructureRenderState> {
 
@@ -50,6 +60,23 @@ public class GuiRenderer extends PictureInPictureRenderer<GuiStructureRenderStat
     @Override
     public Class<GuiStructureRenderState> getRenderStateClass() {
         return GuiStructureRenderState.class;
+    }
+
+    private RenderKey lastKey = null;
+
+    private record RenderKey(Identifier templateId, Identifier definitionId, float rotationTime, Rotation rotation,
+                             int x0, int y0, int x1, int y1, float inViewScale, int paletteHash) {}
+
+    private static RenderKey keyOf(GuiStructureRenderState state) {
+        var player = Minecraft.getInstance().player;
+        int paletteHash = player == null ? 0 : TemplateData.getActivePalette(player.getUUID(), state.definitionId()).hashCode();
+        return new RenderKey(state.templateId(), state.definitionId(), state.rotationTime(), state.facingRotation(),
+                state.x0(), state.y0(), state.x1(), state.y1(), state.inViewScale(), paletteHash);
+    }
+
+    @Override
+    protected boolean textureIsReadyToBlit(GuiStructureRenderState state) {
+        return lastKey != null && lastKey.equals(keyOf(state));
     }
 
     @Override
@@ -106,28 +133,74 @@ public class GuiRenderer extends PictureInPictureRenderer<GuiStructureRenderStat
         poseStack.mulPose(Axis.YP.rotationDegrees(state.rotationTime() / 3));
         poseStack.translate(-centerX, -size.getY() / 2.0f, -centerZ);
 
+        Map<Block, Block> activePalette = TemplateData.getActivePalette(mc.player.getUUID(), definitionId);
+        Map<BlockPos, BlockState> structure = new HashMap<>(blocks.size() * 2);
+
         for (var blockEntry : blocks) {
 
-            BlockState baseState = blockEntry.state();
             BlockPos rotatedPos = StructureTemplate.calculateRelativePosition(rotationSettings, blockEntry.pos());
-            BlockState rotatedBaseState = baseState.rotate(mc.level, blockEntry.pos(), rotation);
+            BlockState rotatedBaseState = blockEntry.state().rotate(mc.level, blockEntry.pos(), rotation);
 
-            assert Minecraft.getInstance().player != null;
-            Block replacement = TemplateData.getActivePalette(Minecraft.getInstance().player.getUUID(), definitionId).get(rotatedBaseState.getBlock());
+            Block replacement = activePalette.get(rotatedBaseState.getBlock());
             BlockState finalState = (replacement != null)
                     ? BlockStateUtil.copyProperties(rotatedBaseState, replacement.defaultBlockState())
                     : rotatedBaseState;
 
-            this.renderBlock(mc.level, finalState, rotatedPos, poseStack);
+            structure.put(rotatedPos, finalState);
         }
+
+        List<Map.Entry<BlockPos, BlockState>> entityBlocks = new ArrayList<>();
+
+        for (var entry : structure.entrySet()) {
+            boolean hadQuads = this.renderBlock(mc.level, entry.getValue(), entry.getKey(), structure, poseStack);
+            if (!hadQuads && GhostBlockEntityRenderer.canRender(entry.getValue())) {
+                entityBlocks.add(entry);
+            }
+        }
+
+        this.bufferSource.endBatch();
+        this.renderBlockEntities(mc, entityBlocks, poseStack);
+
         poseStack.popPose();
         this.bufferSource.endBatch();
+        this.lastKey = keyOf(state);
     }
 
-    private void renderBlock(
+    private void renderBlockEntities(Minecraft mc, List<Map.Entry<BlockPos, BlockState>> entityBlocks, PoseStack poseStack) {
+
+        if (entityBlocks.isEmpty()) return;
+
+        FeatureRenderDispatcher featureRenderDispatcher = mc.gameRenderer.getFeatureRenderDispatcher();
+        BlockEntityRenderDispatcher dispatcher = mc.getBlockEntityRenderDispatcher();
+        CameraRenderState camera = new CameraRenderState();
+        float partialTick = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+
+        mc.gameRenderer.getLighting().setupFor(Lighting.Entry.ENTITY_IN_UI);
+
+        for (var entry : entityBlocks) {
+            try {
+                BlockEntity blockEntity = GhostBlockEntityRenderer.createBlockEntity(entry.getValue(), entry.getKey());
+                if (blockEntity == null) continue;
+
+                BlockEntityRenderState renderState = GhostBlockEntityRenderer.extractState(blockEntity, partialTick);
+                if (renderState == null) continue;
+
+                poseStack.pushPose();
+                poseStack.translate(entry.getKey().getX(), entry.getKey().getY(), entry.getKey().getZ());
+                dispatcher.submit(renderState, poseStack, featureRenderDispatcher.getSubmitNodeStorage(), camera);
+                poseStack.popPose();
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        featureRenderDispatcher.renderAllFeatures();
+    }
+
+    private boolean renderBlock(
             ClientLevel level,
             BlockState state,
             BlockPos pos,
+            Map<BlockPos, BlockState> structure,
             PoseStack poseStack
     ) {
 
@@ -157,8 +230,11 @@ public class GuiRenderer extends PictureInPictureRenderer<GuiStructureRenderStat
         VertexConsumer buffer =
                 this.bufferSource.getBuffer(renderType);
 
+        int[] quadCount = {0};
+
         BlockQuadOutput output = (_, _, _, quad, instance) -> {
 
+            quadCount[0]++;
             instance.setLightCoords(lightCoords);
 
             buffer.putBakedQuad(
@@ -173,7 +249,7 @@ public class GuiRenderer extends PictureInPictureRenderer<GuiStructureRenderStat
                 0,
                 0,
                 0,
-                new GhostRenderState(level, pos, state),
+                new GhostRenderState(level, pos, state, structure),
                 pos,
                 state,
                 model,
@@ -181,6 +257,7 @@ public class GuiRenderer extends PictureInPictureRenderer<GuiStructureRenderStat
         );
 
         poseStack.popPose();
+        return quadCount[0] > 0 || state.isAir();
     }
 
     @Override

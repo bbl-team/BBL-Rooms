@@ -26,3 +26,17 @@ type="required"
 versionRange="${minecraft_version_range}"
 ordering="NONE"
 side="BOTH"
+
+[[dependencies."${mod_id}"]]
+modId="ae2"
+type="optional"
+versionRange="[0,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies."${mod_id}"]]
+modId="refinedstorage"
+type="optional"
+versionRange="[0,)"
+ordering="AFTER"
+side="BOTH"

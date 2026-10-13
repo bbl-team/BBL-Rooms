@@ -15,7 +15,9 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.ModList;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.client.event.RegisterPictureInPictureRenderersEvent;
 import net.neoforged.neoforge.common.NeoForge;
@@ -44,9 +46,21 @@ public class Roomopolis {
         }
 
         eventBus.addListener(this::networkingSetup);
+        eventBus.addListener(Roomopolis::commonSetup);
 
         NeoForge.EVENT_BUS.addListener(TemplateData::onTagsUpdated);
 
+    }
+
+    public static void commonSetup(final FMLCommonSetupEvent event) {
+        event.enqueueWork(() -> {
+            if (ModList.get().isLoaded("ae2")) {
+                com.benbenlaw.roomopolis.supply.ae2.AE2Supply.register();
+            }
+            if (ModList.get().isLoaded("refinedstorage")) {
+                com.benbenlaw.roomopolis.supply.rs.RSSupply.register();
+            }
+        });
     }
 
     public void networkingSetup(RegisterPayloadHandlersEvent event) {

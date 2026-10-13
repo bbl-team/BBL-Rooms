@@ -77,7 +77,8 @@ public class TemplateData extends SimpleJsonResourceReloadListener<TemplateDefin
     }
 
     public static TemplateDefinition getTemplateDefinition(Identifier id) {
-        return ACTIVE.getOrDefault(id, DATA.get(id));
+        TemplateDefinition definition = ACTIVE.getOrDefault(id, DATA.get(id));
+        return definition != null ? definition : CustomTemplateStore.definition(id);
     }
 
     public static void setActiveTemplate(Identifier id, TemplateDefinition definition) {

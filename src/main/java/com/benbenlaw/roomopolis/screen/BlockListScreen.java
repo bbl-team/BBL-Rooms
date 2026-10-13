@@ -1,18 +1,18 @@
 package com.benbenlaw.roomopolis.screen;
 
-import com.benbenlaw.Roomopolis;
+import com.benbenlaw.roomopolis.event.client.ClientNetworkCounts;
 import com.benbenlaw.roomopolis.item.PlacerItem;
 import com.benbenlaw.roomopolis.loader.TemplateData;
 import com.benbenlaw.roomopolis.loader.TemplateDefinition;
-import com.benbenlaw.roomopolis.renderer.GuiRenderer;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
@@ -24,18 +24,23 @@ import java.util.Map;
 
 public class BlockListScreen extends Screen {
 
-    private static final Identifier TEXTURE = Roomopolis.identifier("textures/gui/blocklist_gui.png");
+    private static final int PANEL_WIDTH = 230;
+    private static final int PANEL_HEIGHT = 176;
+    private static final int MARGIN = 10;
+    private static final int ROW_HEIGHT = 18;
+    private static final int ROWS_PER_PAGE = 6;
+    private static final int BUTTON_HEIGHT = 20;
 
     private final Identifier templateId;
-    private final int imageWidth = 230;
-    private final int imageHeight = 166;
-    private GuiRenderer renderer;
     private final Screen parent;
 
+    private int panelX, panelY;
     private int currentPage = 0;
-    private static final int ENTRIES_PER_PAGE = 10;
-    private Button nextButton;
-    private Button prevButton;
+    private int requestTimer = 0;
+
+    private final List<PlacerUi.FlatButton> buttons = new ArrayList<>();
+    private PlacerUi.FlatButton prevButton;
+    private PlacerUi.FlatButton nextButton;
 
     public BlockListScreen(Identifier templateId, Screen parent) {
         super(Component.literal("Template Config"));
@@ -45,106 +50,156 @@ public class BlockListScreen extends Screen {
 
     @Override
     protected void init() {
-        renderer = new GuiRenderer(Minecraft.getInstance().renderBuffers().bufferSource());
 
-        int x = (width - imageWidth) / 2;
-        int y = (height - imageHeight) / 2;
+        panelX = (width - PANEL_WIDTH) / 2;
+        panelY = (height - PANEL_HEIGHT) / 2;
 
-        addRenderableWidget(Button.builder(Component.literal("<"), b -> Minecraft.getInstance().setScreen(parent))
-                .bounds(x + 6, y + 140, 20, 20).build());
+        buttons.clear();
 
-        prevButton = addRenderableWidget(Button.builder(Component.literal("↑"), b -> {
-            if (currentPage > 0) currentPage--;
-        }).bounds(x + 200, y + 18, 20, 20).build());
+        int buttonY = panelY + PANEL_HEIGHT - MARGIN - BUTTON_HEIGHT;
 
-        nextButton = addRenderableWidget(Button.builder(Component.literal("↓"), b -> {
-            currentPage++;
-        }).bounds(x + 200, y + 42, 20, 20).build());
+        buttons.add(new PlacerUi.FlatButton(Component.literal("<"), PlacerUi.Style.GREY, this::onClose)
+                .bounds(panelX + MARGIN, buttonY, 24, BUTTON_HEIGHT));
+
+        prevButton = new PlacerUi.FlatButton(Component.translatable("tooltip.rooms.placer.prev"), PlacerUi.Style.GREY,
+                () -> currentPage = Math.max(0, currentPage - 1))
+                .bounds(panelX + PANEL_WIDTH - MARGIN - 124, buttonY, 60, BUTTON_HEIGHT);
+        nextButton = new PlacerUi.FlatButton(Component.translatable("tooltip.rooms.placer.next"), PlacerUi.Style.GREY,
+                () -> currentPage = Math.min(maxPage(), currentPage + 1))
+                .bounds(panelX + PANEL_WIDTH - MARGIN - 60, buttonY, 60, BUTTON_HEIGHT);
+
+        buttons.add(prevButton);
+        buttons.add(nextButton);
+
+        ClientNetworkCounts.request(templateId);
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (++requestTimer >= 20) {
+            requestTimer = 0;
+            ClientNetworkCounts.request(templateId);
+        }
+    }
+
+    private List<Map.Entry<Block, Integer>> requiredBlocks() {
+
+        TemplateDefinition definition = TemplateData.getTemplateDefinition(templateId);
+        Player player = Minecraft.getInstance().player;
+
+        if (definition == null || player == null || !definition.restrictions().blocksRequired()) return List.of();
+        if (!(player.getMainHandItem().getItem() instanceof PlacerItem placerItem)) return List.of();
+
+        return new ArrayList<>(placerItem.getRequiredBlocks(player, player.level(), definition, templateId).entrySet());
+    }
+
+    private int maxPage() {
+        return Math.max(0, (requiredBlocks().size() - 1) / ROWS_PER_PAGE);
     }
 
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractBackground(graphics, mouseX, mouseY, delta);
-        int x = (width - imageWidth) / 2;
-        int y = (height - imageHeight) / 2;
-        graphics.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, x, y, 0, 0, imageWidth, imageHeight, imageWidth, imageHeight);
+        PlacerUi.panel(graphics, panelX, panelY, PANEL_WIDTH, PANEL_HEIGHT);
     }
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractRenderState(graphics, mouseX, mouseY, delta);
 
-        int x = (width - imageWidth) / 2;
-        int y = (height - imageHeight) / 2;
-
+        Font font = Minecraft.getInstance().font;
+        Player player = Minecraft.getInstance().player;
         TemplateDefinition definition = TemplateData.getTemplateDefinition(templateId);
 
-        if (definition == null) return;
-        if (!definition.restrictions().blocksRequired()) {
-            graphics.text(Minecraft.getInstance().font, Component.translatable("tooltip.rooms.blocklist_not_required")
-                            .withStyle(ChatFormatting.DARK_GRAY),
-                    x + 8, y + 6, 0xFFFFFFFF, false);
-            return;
+        if (definition == null || player == null) return;
 
+        graphics.text(font, Component.translatable("tooltip.rooms.blocklist"), panelX + MARGIN, panelY + 8, PlacerUi.TITLE_COLOR, true);
+
+        if (!definition.restrictions().blocksRequired()) {
+            graphics.text(font, Component.translatable("tooltip.rooms.blocklist_not_required"),
+                    panelX + MARGIN, panelY + MARGIN + 22, PlacerUi.MUTED_COLOR, false);
+            prevButton.active = false;
+            nextButton.active = false;
+            PlacerUi.renderAll(buttons, graphics, mouseX, mouseY);
+            return;
         }
 
-        graphics.text(Minecraft.getInstance().font, Component.translatable("tooltip.rooms.blocklist")
-                        .withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.UNDERLINE),
-                x + 8, y + 6, 0xFFFFFFFF, false);
+        if (!ClientNetworkCounts.network().isEmpty()) {
+            Component status = Component.translatable(ClientNetworkCounts.isOnline() ? "hud.rooms.network.linked" : "hud.rooms.network.offline",
+                    ClientNetworkCounts.network());
+            int statusColor = ClientNetworkCounts.isOnline() ? PlacerUi.BUY_COLOR_TEXT : PlacerUi.DANGER_TEXT;
+            graphics.text(font, status, panelX + PANEL_WIDTH - MARGIN - font.width(status), panelY + 8, statusColor, true);
+        }
 
         Map<Block, Integer> playerBlocks = new HashMap<>();
-        assert Minecraft.getInstance().player != null;
-        for (ItemStack itemStack : Minecraft.getInstance().player.getInventory().getNonEquipmentItems()) {
+        for (ItemStack itemStack : player.getInventory().getNonEquipmentItems()) {
             if (itemStack.getItem() instanceof BlockItem blockItem) {
-                Block block = blockItem.getBlock();
-                playerBlocks.put(block, playerBlocks.getOrDefault(block, 0) + itemStack.getCount());
+                playerBlocks.merge(blockItem.getBlock(), itemStack.getCount(), Integer::sum);
             }
         }
 
-        if (definition == null) return;
-        ItemStack held = Minecraft.getInstance().player.getMainHandItem();
-        if (!(held.getItem() instanceof PlacerItem placerItem)) return;
-        Map<Block, Integer> requiredBlocksMap = placerItem.getRequiredBlocks(Minecraft.getInstance().player, Minecraft.getInstance().player.level(), definition, templateId);
-        List<Map.Entry<Block, Integer>> fullList = new ArrayList<>(requiredBlocksMap.entrySet());
+        List<Map.Entry<Block, Integer>> required = requiredBlocks();
+        currentPage = Mth.clamp(currentPage, 0, maxPage());
 
-        int maxPages = (int) Math.ceil((double) fullList.size() / ENTRIES_PER_PAGE);
-        if (currentPage >= maxPages && maxPages > 0) currentPage = maxPages - 1;
+        int start = currentPage * ROWS_PER_PAGE;
+        int end = Math.min(start + ROWS_PER_PAGE, required.size());
 
-        prevButton.active = currentPage > 0;
-        nextButton.active = (currentPage + 1) * ENTRIES_PER_PAGE < fullList.size();
-
-        int start = currentPage * ENTRIES_PER_PAGE;
-        int end = Math.min(start + ENTRIES_PER_PAGE, fullList.size());
-        int drawYOffset = 18;
+        int rowX = panelX + MARGIN;
+        int rowWidth = PANEL_WIDTH - MARGIN * 2;
+        int y = panelY + MARGIN + 18;
 
         for (int i = start; i < end; i++) {
-            Map.Entry<Block, Integer> entry = fullList.get(i);
-            Block block = entry.getKey();
-            int required = entry.getValue();
-            int has = playerBlocks.getOrDefault(block, 0);
 
-            boolean ok = has >= required;
+            Map.Entry<Block, Integer> entry = required.get(i);
+            int needed = entry.getValue();
+            long has = playerBlocks.getOrDefault(entry.getKey(), 0) + ClientNetworkCounts.get(entry.getKey());
+            boolean ok = has >= needed;
 
-            Component statusIcon = Component.literal(ok ? "✔ " : "❌ ").withStyle(ok ? ChatFormatting.DARK_GREEN : ChatFormatting.DARK_RED);
-            Component lineText = Component.literal(required + "x ").append(block.getName()).withStyle(ChatFormatting.DARK_GRAY);
+            PlacerUi.box(graphics, rowX, y, rowWidth, ROW_HEIGHT - 2, ok ? PlacerUi.BOX_BORDER : PlacerUi.DISABLED_BORDER);
+            graphics.fakeItem(new ItemStack(entry.getKey()), rowX + 1, y);
 
-            graphics.text(Minecraft.getInstance().font, statusIcon.copy().append(lineText),
-                    x + 8, y + drawYOffset, 0xFFFFFFFF, false);
+            Component count = Component.literal(has + " / " + needed);
+            int countWidth = font.width(count);
+            graphics.text(font, PlacerUi.fit(font, entry.getKey().getName(), rowWidth - 24 - countWidth - 6),
+                    rowX + 20, y + 4, 0xFFFFFFFF, false);
+            graphics.text(font, count, rowX + rowWidth - countWidth - 4, y + 4,
+                    ok ? PlacerUi.BUY_COLOR_TEXT : PlacerUi.DANGER_TEXT, false);
 
-            drawYOffset += 12;
+            y += ROW_HEIGHT;
         }
 
-        if (maxPages > 1) {
-            String pageText = (currentPage + 1) + "/" + maxPages;
-            graphics.text(Minecraft.getInstance().font, pageText, x + 202, y + 66, 0xFFAAAAAA, false);
+        prevButton.active = currentPage > 0;
+        nextButton.active = currentPage < maxPage();
+        PlacerUi.renderAll(buttons, graphics, mouseX, mouseY);
+
+        graphics.centeredText(font, Component.literal((currentPage + 1) + "/" + (maxPage() + 1)),
+                panelX + MARGIN + 24 + (PANEL_WIDTH - MARGIN * 2 - 24 - 124) / 2 + 12,
+                panelY + PANEL_HEIGHT - MARGIN - BUTTON_HEIGHT + 6, PlacerUi.MUTED_COLOR);
+    }
+
+    @Override
+    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (PlacerUi.clickAny(buttons, event.x(), event.y())) return true;
+        return super.mouseClicked(event, doubleClick);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (scrollY != 0) {
+            currentPage = Mth.clamp(currentPage + (scrollY > 0 ? -1 : 1), 0, maxPage());
+            return true;
         }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     @Override
     public void onClose() {
-        if (renderer != null) {
-            renderer.close();
-        }
-        Minecraft.getInstance().setScreen(null);
+        Minecraft.getInstance().setScreen(parent);
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
     }
 }

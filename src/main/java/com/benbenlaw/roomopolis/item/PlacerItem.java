@@ -1,12 +1,17 @@
 package com.benbenlaw.roomopolis.item;
 
 import com.benbenlaw.roomopolis.compoment.RoomsDataComponents;
+import com.benbenlaw.roomopolis.loader.CustomTemplate;
+import com.benbenlaw.roomopolis.loader.CustomTemplateStore;
 import com.benbenlaw.roomopolis.loader.TemplateData;
 import com.benbenlaw.roomopolis.loader.TemplateDefinition;
 import com.benbenlaw.roomopolis.loader.options.BlockTarget;
 import com.benbenlaw.roomopolis.screen.ClientScreens;
 import com.benbenlaw.roomopolis.util.BlockStateUtil;
-import com.benbenlaw.roomopolis.util.DirectionUtil;
+import com.benbenlaw.roomopolis.network.packet.PlaceTemplatePacket;
+import com.benbenlaw.roomopolis.supply.NetworkSupplies;
+import com.benbenlaw.roomopolis.supply.PlacerSupply;
+import com.benbenlaw.roomopolis.util.PlacementCalc;
 import com.benbenlaw.roomopolis.util.RoomopolisTags;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -15,6 +20,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
@@ -61,114 +67,95 @@ public class PlacerItem extends Item {
     @Override
     public InteractionResult useOn(UseOnContext context) {
 
-        Level level = context.getLevel();
         Player player = context.getPlayer();
-
-
         if (player == null) return InteractionResult.FAIL;
 
-        if (player.isShiftKeyDown()) {
-            if (level.isClientSide()) {
-                ClientScreens.openPlacerScreen();
-            }
-            return InteractionResult.PASS;
+        if (player.isShiftKeyDown() && context.getLevel().isClientSide()
+                && !NetworkSupplies.isLinkBlock(context.getLevel(), context.getClickedPos())) {
+            ClientScreens.openPlacerScreen();
         }
 
-        ItemStack stack = context.getItemInHand();
+        return InteractionResult.PASS;
+    }
+
+    public boolean tryPlace(ServerPlayer player, Level level, ItemStack stack, PlaceTemplatePacket packet) {
 
         Identifier definitionId = stack.get(RoomsDataComponents.TEMPLATE_ID);
         TemplateDefinition definition = getDefinition(stack);
 
         if (definition == null) {
             player.sendOverlayMessage(Component.translatable("tooltip.rooms.missing_template").withStyle(ChatFormatting.RED));
-            return InteractionResult.FAIL;
+            return false;
         }
 
-        BlockPos pos = context.getClickedPos();
+        BlockPos pos = packet.clickedPos();
         BlockState state = level.getBlockState(pos);
-        Direction face = context.getClickedFace();
-        Direction facing = face.getOpposite();
-        Rotation baseRotation = DirectionUtil.getRotationFromDirection(face);
-        Rotation rotation = combineRotation(baseRotation, definition.placement().rotation());
+        Direction face = packet.face();
 
-        if (level.isClientSide()) {
-            return InteractionResult.SUCCESS;
-        }
-
-        if (!hasEnoughBlocks(player, level, definition, definitionId)) {
-            return InteractionResult.FAIL;
+        if (!hasEnoughBlocks(player, stack, level, definition, definitionId)) {
+            return false;
         }
 
         BlockTarget target = definition.blockTarget();
         if (target != null && !(target instanceof BlockTarget.Any) && !target.matches(state)) {
 
             player.sendOverlayMessage(Component.translatable("item.key.requires_key_block").withStyle(ChatFormatting.RED));
-            return InteractionResult.FAIL;
+            return false;
         }
 
         if (definition.placement().maxHeight() > 0 && pos.getY() >= definition.placement().maxHeight()) {
 
             player.sendOverlayMessage(Component.translatable("item.key.too_high", definition.placement().maxHeight()).withStyle(ChatFormatting.RED));
-            return InteractionResult.FAIL;
+            return false;
         }
 
         if (definition.placement().topOnlyPlacement() && face != Direction.UP) {
 
             player.sendOverlayMessage(Component.translatable("item.key.top_only").withStyle(ChatFormatting.RED));
-            return InteractionResult.FAIL;
+            return false;
         }
 
         if (definition.placement().sideOnlyPlacement() && face.getAxis().isVertical()) {
 
             player.sendOverlayMessage(Component.translatable("item.key.side_only").withStyle(ChatFormatting.RED));
-            return InteractionResult.FAIL;
-        }
-
-        BlockPos placePosition = pos;
-
-        if (face == Direction.UP) {
-
-            placePosition = pos.above(3);
-            baseRotation = DirectionUtil.getRotationFromDirection(context.getHorizontalDirection().getOpposite());
-            rotation = combineRotation(baseRotation, definition.placement().rotation());
+            return false;
         }
 
         if (definition.restrictions().itemRequiredAndConsumed().isPresent()) {
 
             ItemStack required = definition.restrictions().itemRequiredAndConsumed().get().create();
-            boolean found = false;
-
-            for (ItemStack invStack : player.getInventory().getNonEquipmentItems()) {
-                if (ItemStack.isSameItem(invStack, required) && invStack.getCount() >= required.getCount()) {
-                    found = true;
-                    break;
-                }
-            }
+            boolean found = PlacerSupply.countItem(player, stack, required) >= required.getCount();
 
             if (!found) {
                 player.sendOverlayMessage(Component.translatable("item.key.requires_item", required.getDisplayName()).withStyle(ChatFormatting.RED));
-                return InteractionResult.FAIL;
+                return false;
             }
         }
 
+        StructureTemplateManager manager = Objects.requireNonNull(level.getServer()).getStructureManager();
+        Optional<StructureTemplate> optional = manager.get(definition.templateId());
+        if (optional.isEmpty()) return false;
 
-        boolean placed = createTemplate(player, level, rotation, facing, placePosition, definition, definitionId);
+        BlockPos nudge = PlacementCalc.clampNudge(packet.nudge());
+        PlacementCalc.Result placement = PlacementCalc.compute(definition, optional.get().getSize(), pos, face,
+                packet.horizontal(), packet.rotationSteps(), nudge);
+
+        boolean placed = createTemplate(player, level, placement, definition, definitionId);
 
         if (!placed) {
             player.sendOverlayMessage(Component.translatable("item.key.area_not_empty").withStyle(ChatFormatting.RED));
-            return InteractionResult.FAIL;
+            return false;
         }
 
         player.sendOverlayMessage(Component.translatable("item.key.placed").withStyle(ChatFormatting.GREEN));
 
-        if (definition.door().isValid()) {
-            System.out.println("Door + " + definition.door().left() + " " + definition.door().right() + " " + definition.door().down() + " " + definition.door().up());
-            Direction placementFacing = face.getAxis().isVertical() ? context.getHorizontalDirection().getOpposite(): face.getOpposite();
-            removeDoor(level, pos, placementFacing, definition);
+        if (definition.door().isValid() && Math.floorMod(packet.rotationSteps(), 4) == 0) {
+            Direction placementFacing = face.getAxis().isVertical() ? packet.horizontal().getOpposite() : face.getOpposite();
+            removeDoor(level, pos.offset(nudge), placementFacing, definition);
         }
 
-        consumeBlocks(player, level, definition, definitionId);
-        return InteractionResult.SUCCESS;
+        consumeBlocks(player, stack, level, definition, definitionId);
+        return true;
     }
 
     private TemplateDefinition getDefinition(ItemStack stack) {
@@ -177,26 +164,16 @@ public class PlacerItem extends Item {
         return TemplateData.getTemplateDefinition(id);
     }
 
-    public boolean hasEnoughBlocks(Player player, Level level, TemplateDefinition definition, Identifier definitionId) {
+    public boolean hasEnoughBlocks(ServerPlayer player, ItemStack placer, Level level, TemplateDefinition definition, Identifier definitionId) {
 
         if (!definition.restrictions().blocksRequired()) return true;
         if (player.isCreative()) return true;
 
         Map<Block, Integer> required = getRequiredBlocks(player, level, definition, definitionId);
 
-        Map<Block, Integer> playerBlocks = new HashMap<>();
-
-        for (ItemStack stack : player.getInventory().getNonEquipmentItems()) {
-            if (stack.getItem() instanceof BlockItem blockItem) {
-
-                Block block = blockItem.getBlock();
-                playerBlocks.put(block, playerBlocks.getOrDefault(block, 0) + stack.getCount());
-            }
-        }
-
         for (Map.Entry<Block, Integer> entry : required.entrySet()) {
 
-            if (playerBlocks.getOrDefault(entry.getKey(), 0) < entry.getValue()) {
+            if (PlacerSupply.countBlock(player, placer, entry.getKey()) < entry.getValue()) {
                 player.sendOverlayMessage(Component.translatable("item.key.missing_blocks").withStyle(ChatFormatting.RED));
                 return false;
             }
@@ -281,7 +258,7 @@ public class PlacerItem extends Item {
         return counts;
     }
 
-    public void consumeBlocks(Player player, Level level, TemplateDefinition definition, Identifier definitionId) {
+    public void consumeBlocks(ServerPlayer player, ItemStack placer, Level level, TemplateDefinition definition, Identifier definitionId) {
 
         if (player.isCreative()) return;
         if (!definition.restrictions().blocksRequired()) return;
@@ -289,34 +266,11 @@ public class PlacerItem extends Item {
         Map<Block, Integer> required = getRequiredBlocks(player, level, definition, definitionId);
 
         for (Map.Entry<Block, Integer> entry : required.entrySet()) {
-
-            Block block = entry.getKey();
-            int needed = entry.getValue();
-
-            for (int i = 0; i < player.getInventory().getNonEquipmentItems().size(); i++) {
-                ItemStack stack = player.getInventory().getNonEquipmentItems().get(i);
-
-                if (stack.getItem() instanceof BlockItem bi && bi.getBlock() == block) {
-
-                    int count = stack.getCount();
-                    if (needed >= count) {
-                        player.getInventory().getNonEquipmentItems().set(i, ItemStack.EMPTY);
-                        needed -= count;
-
-                    } else {
-                        stack.shrink(needed);
-                        needed = 0;
-                    }
-
-                    if (needed <= 0) {
-                        break;
-                    }
-                }
-            }
+            PlacerSupply.takeBlock(player, placer, entry.getKey(), entry.getValue());
         }
     }
 
-    public boolean createTemplate(Player player, Level level, Rotation rotation, Direction facing, BlockPos pos, TemplateDefinition definition, Identifier definitionId) {
+    public boolean createTemplate(Player player, Level level, PlacementCalc.Result placement, TemplateDefinition definition, Identifier definitionId) {
 
         StructureTemplateManager manager = Objects.requireNonNull(level.getServer()).getStructureManager();
         Optional<StructureTemplate> optional = manager.get(definition.templateId());
@@ -326,17 +280,13 @@ public class PlacerItem extends Item {
         StructureTemplate template = optional.get();
         if (template.palettes.isEmpty()) return false;
 
-        StructurePlaceSettings settings = new StructurePlaceSettings()
-                .setRotation(rotation)
-                .setMirror(Mirror.NONE)
-                .setIgnoreEntities(false);
+        if (CustomTemplate.isCustomId(definition.templateId())) {
+            CustomTemplateStore.stripBlockEntityData(template);
+        }
 
-        Vec3i size = template.getSize();
-
-        BlockPos centerOffset = new BlockPos(-size.getX() / 2, -size.getY() / 2, -size.getZ() / 2);
-        BlockPos adjusted = StructureTemplate.calculateRelativePosition(settings, centerOffset);
-        int forward = Math.max(size.getX() / 2, 1) + 1 + definition.placement().frontAdjustment();
-        BlockPos finalPos = pos.relative(facing, forward).offset(adjusted).above(definition.placement().heightAdjustment());
+        Rotation rotation = placement.rotation();
+        StructurePlaceSettings settings = placement.settings();
+        BlockPos finalPos = placement.origin();
         boolean canPlace = true;
 
         if (!definition.restrictions().overrideExistingBlocks()) {
@@ -387,15 +337,9 @@ public class PlacerItem extends Item {
             unWaterLogPlacedBlocks(level,finalPos,settings,definition);
         }
 
-        if (definition.restrictions().itemRequiredAndConsumed().isPresent()) {
+        if (definition.restrictions().itemRequiredAndConsumed().isPresent() && player instanceof ServerPlayer serverPlayer) {
             ItemStack required = definition.restrictions().itemRequiredAndConsumed().get().create();
-
-            for (ItemStack invStack : Objects.requireNonNull(level.getPlayerByUUID(player.getUUID())).getInventory().getNonEquipmentItems()) {
-                if (ItemStack.isSameItem(invStack, required) && invStack.getCount() >= required.getCount()) {
-                    invStack.shrink(required.getCount());
-                    break;
-                }
-            }
+            PlacerSupply.takeItem(serverPlayer, serverPlayer.getMainHandItem(), required);
         }
 
         return true;
@@ -419,32 +363,6 @@ public class PlacerItem extends Item {
                 }
             }
         }
-    }
-
-    public static Rotation combineRotation(Rotation base, Rotation extra) {
-
-        int b = switch (base) {
-            case NONE -> 0;
-            case CLOCKWISE_90 -> 90;
-            case CLOCKWISE_180 -> 180;
-            case COUNTERCLOCKWISE_90 -> 270;
-        };
-
-        int e = switch (extra) {
-            case NONE -> 0;
-            case CLOCKWISE_90 -> 90;
-            case CLOCKWISE_180 -> 180;
-            case COUNTERCLOCKWISE_90 -> 270;
-        };
-
-        int total = (b + e) % 360;
-
-        return switch (total) {
-            case 90 -> Rotation.CLOCKWISE_90;
-            case 180 -> Rotation.CLOCKWISE_180;
-            case 270 -> Rotation.COUNTERCLOCKWISE_90;
-            default -> Rotation.NONE;
-        };
     }
 
     private void unWaterLogPlacedBlocks(Level level, BlockPos placementPos, StructurePlaceSettings settings, TemplateDefinition definition) {

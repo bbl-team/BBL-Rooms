@@ -80,7 +80,12 @@ dependencies {
     runtimeOnly("curse.maven:connectivity-470193:7866655")
     //Cupboard
     runtimeOnly("curse.maven:cupboard-326652:7904113")
-
+    //AE2
+    implementation("curse.maven:applied-energistics-2-223794:${ae2}")
+    //Guide ME
+    implementation("curse.maven:guideme-1173950:7929350")
+    //Refined Storage
+    implementation("curse.maven:refined-storage-243076:${refined_storage}")
 
 }
 
