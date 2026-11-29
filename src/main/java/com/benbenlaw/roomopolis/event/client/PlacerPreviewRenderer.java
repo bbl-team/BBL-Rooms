@@ -134,7 +134,7 @@ public class PlacerPreviewRenderer {
         Vec3i templateSize = TemplateSizeCache.getTemplateSize(templateId);
         if (templateSize == null) return;
 
-        PlacementCalc.Result placement = PlacementCalc.compute(definition, templateSize, previewPos, previewFace, horizontal, rotationSteps, nudge);
+        PlacementCalc.Result placement = PlacementCalc.compute(level, definition,templateSize, previewPos, previewFace, horizontal, rotationSteps, nudge);
 
         Rotation finalRotation = placement.rotation();
         StructurePlaceSettings settings = placement.settings();

@@ -8,6 +8,8 @@ import com.benbenlaw.roomopolis.loader.TemplateDefinition;
 import com.benbenlaw.roomopolis.loader.options.BlockTarget;
 import com.benbenlaw.roomopolis.screen.ClientScreens;
 import com.benbenlaw.roomopolis.util.BlockStateUtil;
+import com.benbenlaw.roomopolis.util.BuildOverlap;
+import com.benbenlaw.roomopolis.util.KeepBlocksProcessor;
 import com.benbenlaw.roomopolis.network.packet.PlaceTemplatePacket;
 import com.benbenlaw.roomopolis.supply.NetworkSupplies;
 import com.benbenlaw.roomopolis.supply.PlacerSupply;
@@ -32,7 +34,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ServerLevelAccessor;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
@@ -44,6 +45,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 public class PlacerItem extends Item {
 
@@ -92,10 +94,6 @@ public class PlacerItem extends Item {
         BlockState state = level.getBlockState(pos);
         Direction face = packet.face();
 
-        if (!hasEnoughBlocks(player, stack, level, definition, definitionId)) {
-            return false;
-        }
-
         BlockTarget target = definition.blockTarget();
         if (target != null && !(target instanceof BlockTarget.Any) && !target.matches(state)) {
 
@@ -137,10 +135,24 @@ public class PlacerItem extends Item {
         if (optional.isEmpty()) return false;
 
         BlockPos nudge = PlacementCalc.clampNudge(packet.nudge());
-        PlacementCalc.Result placement = PlacementCalc.compute(definition, optional.get().getSize(), pos, face,
+        StructureTemplate template = optional.get();
+        if (template.palettes.isEmpty()) return false;
+
+        PlacementCalc.Result placement = PlacementCalc.compute(level, definition, template.getSize(), pos, face,
                 packet.horizontal(), packet.rotationSteps(), nudge);
 
-        boolean placed = createTemplate(player, level, placement, definition, definitionId);
+        BuildOverlap overlap = BuildOverlap.find(level, template.palettes.getFirst().blocks(), placement,
+                TemplateData.getActivePalette(player.getUUID(), definitionId), definition.restrictions().overrideExistingBlocks());
+
+        // Counted before placing, as blocks already in the world are not paid for
+        Map<Block, Integer> required = getRequiredBlocks(player, level, definition, definitionId, info -> overlap.kept().contains(
+                StructureTemplate.calculateRelativePosition(placement.settings(), info.pos()).offset(placement.origin())));
+
+        if (!overlap.blocked() && !hasEnoughBlocks(player, stack, definition, required)) {
+            return false;
+        }
+
+        boolean placed = !overlap.blocked() && createTemplate(player, level, placement, overlap, definition, definitionId);
 
         if (!placed) {
             player.sendOverlayMessage(Component.translatable("item.key.area_not_empty").withStyle(ChatFormatting.RED));
@@ -149,12 +161,13 @@ public class PlacerItem extends Item {
 
         player.sendOverlayMessage(Component.translatable("item.key.placed").withStyle(ChatFormatting.GREEN));
 
-        if (definition.door().isValid() && Math.floorMod(packet.rotationSteps(), 4) == 0) {
+        // Placing on top of a block has no doorway to open, and would only dig into the ground
+        if (face != Direction.UP && definition.door().isValid() && Math.floorMod(packet.rotationSteps(), 4) == 0) {
             Direction placementFacing = face.getAxis().isVertical() ? packet.horizontal().getOpposite() : face.getOpposite();
             removeDoor(level, pos.offset(nudge), placementFacing, definition);
         }
 
-        consumeBlocks(player, stack, level, definition, definitionId);
+        consumeBlocks(player, stack, definition, required);
         return true;
     }
 
@@ -164,12 +177,10 @@ public class PlacerItem extends Item {
         return TemplateData.getTemplateDefinition(id);
     }
 
-    public boolean hasEnoughBlocks(ServerPlayer player, ItemStack placer, Level level, TemplateDefinition definition, Identifier definitionId) {
+    public boolean hasEnoughBlocks(ServerPlayer player, ItemStack placer, TemplateDefinition definition, Map<Block, Integer> required) {
 
         if (!definition.restrictions().blocksRequired()) return true;
         if (player.isCreative()) return true;
-
-        Map<Block, Integer> required = getRequiredBlocks(player, level, definition, definitionId);
 
         for (Map.Entry<Block, Integer> entry : required.entrySet()) {
 
@@ -183,6 +194,11 @@ public class PlacerItem extends Item {
     }
 
     public Map<Block, Integer> getRequiredBlocks(Player player, Level level, TemplateDefinition definition, Identifier definitionId) {
+        return getRequiredBlocks(player, level, definition, definitionId, info -> false);
+    }
+
+    private Map<Block, Integer> getRequiredBlocks(Player player, Level level, TemplateDefinition definition, Identifier definitionId,
+                                                  Predicate<StructureTemplate.StructureBlockInfo> alreadyBuilt) {
 
         Map<Block, Integer> counts = new HashMap<>();
         Map<Block, Integer> half = new HashMap<>();
@@ -230,6 +246,8 @@ public class PlacerItem extends Item {
 
         for (StructureTemplate.StructureBlockInfo info : palette.blocks()) {
 
+            if (alreadyBuilt.test(info)) continue;
+
             Block block = info.state().getBlock();
 
             Map<Block, Block> activePalette = TemplateData.getActivePalette(player.getUUID(), definitionId);
@@ -258,19 +276,18 @@ public class PlacerItem extends Item {
         return counts;
     }
 
-    public void consumeBlocks(ServerPlayer player, ItemStack placer, Level level, TemplateDefinition definition, Identifier definitionId) {
+    public void consumeBlocks(ServerPlayer player, ItemStack placer, TemplateDefinition definition, Map<Block, Integer> required) {
 
         if (player.isCreative()) return;
         if (!definition.restrictions().blocksRequired()) return;
-
-        Map<Block, Integer> required = getRequiredBlocks(player, level, definition, definitionId);
 
         for (Map.Entry<Block, Integer> entry : required.entrySet()) {
             PlacerSupply.takeBlock(player, placer, entry.getKey(), entry.getValue());
         }
     }
 
-    public boolean createTemplate(Player player, Level level, PlacementCalc.Result placement, TemplateDefinition definition, Identifier definitionId) {
+    public boolean createTemplate(Player player, Level level, PlacementCalc.Result placement, BuildOverlap overlap,
+                                  TemplateDefinition definition, Identifier definitionId) {
 
         StructureTemplateManager manager = Objects.requireNonNull(level.getServer()).getStructureManager();
         Optional<StructureTemplate> optional = manager.get(definition.templateId());
@@ -287,26 +304,8 @@ public class PlacerItem extends Item {
         Rotation rotation = placement.rotation();
         StructurePlaceSettings settings = placement.settings();
         BlockPos finalPos = placement.origin();
-        boolean canPlace = true;
 
-        if (!definition.restrictions().overrideExistingBlocks()) {
-
-            StructurePlaceSettings testSettings = new StructurePlaceSettings()
-                    .setRotation(rotation)
-                    .setMirror(Mirror.NONE);
-
-            for (StructureTemplate.StructureBlockInfo info : template.palettes.getFirst().blocks()) {
-
-                if (info.state().isAir()) continue;
-                BlockPos worldPos = StructureTemplate.calculateRelativePosition(testSettings, info.pos()).offset(finalPos);
-                BlockState existing = level.getBlockState(worldPos);
-                if (!existing.isAir() && !existing.canBeReplaced()) return false;
-            }
-        }
-
-        if (!canPlace) {
-            return false;
-        }
+        settings.addProcessor(new KeepBlocksProcessor(overlap.kept()));
 
         template.placeInWorld((ServerLevelAccessor) level, finalPos, finalPos, settings, level.getRandom(), Block.UPDATE_ALL);
 
@@ -325,6 +324,8 @@ public class PlacerItem extends Item {
 
                 BlockPos rotated = StructureTemplate.calculateRelativePosition(settings, info.pos());
                 BlockPos worldPos = finalPos.offset(rotated);
+
+                if (overlap.kept().contains(worldPos)) continue;
 
                 BlockState rotatedOriginalState = info.state().rotate(level, worldPos, rotation);
                 BlockState newState = BlockStateUtil.copyProperties(rotatedOriginalState, replacement.defaultBlockState());
